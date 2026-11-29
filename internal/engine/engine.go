@@ -264,19 +264,25 @@ func (e *Engine) executeTextAssertion(ctx context.Context, cmd protocol.Command,
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
+	assertionCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	deadline, _ := assertionCtx.Deadline()
 	ticker := time.NewTicker(e.syncInterval)
 	defer ticker.Stop()
 
-	var lastSnapshot state.ChatState
+	var lastSnapshot *state.ChatState
 	var lastErr error
-	for {
-		snapshot, err := e.sync(ctx, chat, messageThreadID)
+	for assertionCtx.Err() == nil && time.Now().Before(deadline) {
+		snapshot, err := e.transport.SyncChat(assertionCtx, chat, messageThreadID, e.historyWindow)
+		// A transport may finish after cancellation. Keep only observations
+		// completed within the assertion's budget.
+		if assertionCtx.Err() != nil || !time.Now().Before(deadline) {
+			break
+		}
 		if err != nil {
 			lastErr = err
 		} else {
-			lastSnapshot = snapshot
+			lastSnapshot = &snapshot
 			e.setLastState(chat, messageThreadID, snapshot)
 			e.setCurrentTarget(chat, messageThreadID)
 			found := visibleTextExists(snapshot, cmd.Text)
@@ -300,25 +306,29 @@ func (e *Engine) executeTextAssertion(ctx context.Context, cmd protocol.Command,
 		}
 
 		select {
-		case <-ctx.Done():
-			return e.emitError(cmd, chat, messageThreadID, ctx.Err())
-		case <-deadline.C:
-			event := protocol.Event{
-				Type:            "timeout",
-				CommandID:       cmd.ID,
-				Action:          cmd.Action,
-				Chat:            chat,
-				MessageThreadID: messageThreadID,
-				Error:           lastErr.Error(),
-				Snapshot:        &lastSnapshot,
-			}
-			if err := e.emit(event); err != nil {
-				return err
-			}
-			return lastErr
+		case <-assertionCtx.Done():
 		case <-ticker.C:
 		}
 	}
+
+	if err := ctx.Err(); err != nil {
+		return e.emitError(cmd, chat, messageThreadID, err)
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no visible chat snapshot within %s: %w", timeout, context.DeadlineExceeded)
+	}
+	if err := e.emit(protocol.Event{
+		Type:            "timeout",
+		CommandID:       cmd.ID,
+		Action:          cmd.Action,
+		Chat:            chat,
+		MessageThreadID: messageThreadID,
+		Error:           lastErr.Error(),
+		Snapshot:        lastSnapshot,
+	}); err != nil {
+		return err
+	}
+	return lastErr
 }
 
 func (e *Engine) executeEditText(ctx context.Context, cmd protocol.Command, chat string, messageThreadID int) error {
