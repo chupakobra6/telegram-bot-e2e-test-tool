@@ -266,17 +266,16 @@ func (e *Engine) executeTextAssertion(ctx context.Context, cmd protocol.Command,
 	}
 	assertionCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	deadline, _ := assertionCtx.Deadline()
 	ticker := time.NewTicker(e.syncInterval)
 	defer ticker.Stop()
 
 	var lastSnapshot *state.ChatState
 	var lastErr error
-	for assertionCtx.Err() == nil && time.Now().Before(deadline) {
+	for !observationExpired(assertionCtx) {
 		snapshot, err := e.transport.SyncChat(assertionCtx, chat, messageThreadID, e.historyWindow)
 		// A transport may finish after cancellation. Keep only observations
 		// completed within the assertion's budget.
-		if assertionCtx.Err() != nil || !time.Now().Before(deadline) {
+		if observationExpired(assertionCtx) {
 			break
 		}
 		if err != nil {
@@ -346,7 +345,22 @@ func (e *Engine) executeEditText(ctx context.Context, cmd protocol.Command, chat
 }
 
 func (e *Engine) executeClick(ctx context.Context, cmd protocol.Command, chat string, messageThreadID int) error {
-	snapshot, err := e.sync(ctx, chat, messageThreadID)
+	timeout := time.Duration(cmd.TimeoutMS) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	snapshot, err := e.transport.SyncChat(lookupCtx, chat, messageThreadID, e.historyWindow)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if observationExpired(lookupCtx) {
+		return fmt.Errorf("initial button snapshot exceeded %s: %w", timeout, context.DeadlineExceeded)
+	}
 	if err != nil {
 		return err
 	}
@@ -357,7 +371,10 @@ func (e *Engine) executeClick(ctx context.Context, cmd protocol.Command, chat st
 		if cmd.MessageOffset != 0 {
 			return err
 		}
-		messageID, callbackData, snapshot, err = e.waitForClickableButton(ctx, chat, messageThreadID, cmd, snapshot)
+		messageID, callbackData, snapshot, err = e.waitForClickableButton(lookupCtx, chat, messageThreadID, cmd, snapshot, timeout)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err != nil {
 			return err
 		}
@@ -368,6 +385,15 @@ func (e *Engine) executeClick(ctx context.Context, cmd protocol.Command, chat st
 		data, err := base64.StdEncoding.DecodeString(callbackData)
 		if err != nil {
 			return fmt.Errorf("decode callback data: %w", err)
+		}
+		if attempt == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if observationExpired(lookupCtx) {
+				return fmt.Errorf("button lookup exceeded %s before dispatch: %w", timeout, context.DeadlineExceeded)
+			}
+			cancel()
 		}
 		if err := e.transport.ClickButton(ctx, chat, messageThreadID, messageID, data); err != nil {
 			if !isClickDispatchAmbiguous(err) {
@@ -526,8 +552,13 @@ func (e *Engine) executeWait(ctx context.Context, cmd protocol.Command, chat str
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return e.emitError(cmd, chat, messageThreadID, err)
+	}
 
-	if e.pendingWait != nil && e.pendingWait.chat == chat && e.pendingWait.messageThreadID == messageThreadID {
+	if !observationExpired(waitCtx) && e.pendingWait != nil && e.pendingWait.chat == chat && e.pendingWait.messageThreadID == messageThreadID {
 		pending := e.pendingWait
 		e.pendingWait = nil
 		e.setLastState(chat, messageThreadID, pending.snapshot)
@@ -547,54 +578,54 @@ func (e *Engine) executeWait(ctx context.Context, cmd protocol.Command, chat str
 		}
 	}
 
-	var baseline state.ChatState
+	var baseline *state.ChatState
+	readExpired := false
 	if e.hasLastStateFor(chat, messageThreadID) {
-		baseline = *e.lastState
-	} else {
-		snapshot, err := e.sync(ctx, chat, messageThreadID)
-		if err != nil {
+		baseline = e.lastState
+	} else if !observationExpired(waitCtx) {
+		snapshot, err := e.transport.SyncChat(waitCtx, chat, messageThreadID, e.historyWindow)
+		if observationExpired(waitCtx) {
+			readExpired = true
+		} else if err != nil {
 			return e.emitError(cmd, chat, messageThreadID, err)
+		} else {
+			e.setLastState(chat, messageThreadID, snapshot)
+			e.setCurrentTarget(chat, messageThreadID)
+			baseline = &snapshot
 		}
-		e.setLastState(chat, messageThreadID, snapshot)
-		baseline = snapshot
 	}
 
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
 	ticker := time.NewTicker(e.syncInterval)
 	defer ticker.Stop()
 
-	for {
+	for !observationExpired(waitCtx) {
 		select {
-		case <-ctx.Done():
-			return e.emitError(cmd, chat, messageThreadID, ctx.Err())
-		case <-deadline.C:
-			timeoutErr := &ProductFailure{Err: fmt.Errorf("wait timeout after %s", timeout)}
-			if err := e.emit(protocol.Event{
-				Type:            "timeout",
-				CommandID:       cmd.ID,
-				Action:          cmd.Action,
-				Chat:            chat,
-				MessageThreadID: messageThreadID,
-				Error:           timeoutErr.Error(),
-				Snapshot:        &baseline,
-			}); err != nil {
-				return err
-			}
-			return timeoutErr
+		case <-waitCtx.Done():
 		case <-ticker.C:
-			snapshot, err := e.transport.SyncChat(ctx, chat, messageThreadID, e.historyWindow)
+			if observationExpired(waitCtx) {
+				continue
+			}
+			snapshot, err := e.transport.SyncChat(waitCtx, chat, messageThreadID, e.historyWindow)
+			if observationExpired(waitCtx) {
+				readExpired = true
+				continue
+			}
 			if err != nil {
 				return e.emitError(cmd, chat, messageThreadID, err)
 			}
-			diff := state.Diff(baseline, snapshot)
+			diff := state.Diff(*baseline, snapshot)
 			if !diff.HasChanges() {
 				continue
 			}
-			if !isWaitRelevantChange(baseline, snapshot, diff) {
+			relevant := isWaitRelevantChange(*baseline, snapshot, diff)
+			if observationExpired(waitCtx) {
+				readExpired = true
+				continue
+			}
+			if !relevant {
 				e.setLastState(chat, messageThreadID, snapshot)
 				e.setCurrentTarget(chat, messageThreadID)
-				baseline = snapshot
+				baseline = &snapshot
 				continue
 			}
 			e.setLastState(chat, messageThreadID, snapshot)
@@ -612,6 +643,28 @@ func (e *Engine) executeWait(ctx context.Context, cmd protocol.Command, chat str
 			})
 		}
 	}
+
+	if err := ctx.Err(); err != nil {
+		return e.emitError(cmd, chat, messageThreadID, err)
+	}
+	var timeoutErr error
+	if readExpired || baseline == nil {
+		timeoutErr = fmt.Errorf("wait could not observe chat state within %s: %w", timeout, context.DeadlineExceeded)
+	} else {
+		timeoutErr = &ProductFailure{Err: fmt.Errorf("wait timeout after %s", timeout)}
+	}
+	if err := e.emit(protocol.Event{
+		Type:            "timeout",
+		CommandID:       cmd.ID,
+		Action:          cmd.Action,
+		Chat:            chat,
+		MessageThreadID: messageThreadID,
+		Error:           timeoutErr.Error(),
+		Snapshot:        baseline,
+	}); err != nil {
+		return err
+	}
+	return timeoutErr
 }
 
 func (e *Engine) emitAckAndSync(ctx context.Context, cmd protocol.Command, chat string, messageThreadID int) error {
@@ -681,26 +734,27 @@ func (e *Engine) emitAckAndSync(ctx context.Context, cmd protocol.Command, chat 
 	})
 }
 
-func (e *Engine) waitForClickableButton(ctx context.Context, chat string, messageThreadID int, cmd protocol.Command, baseline state.ChatState) (int, string, state.ChatState, error) {
-	baselineInteractive, _ := latestInteractiveMessage(baseline)
-	timeout := time.Duration(cmd.TimeoutMS) * time.Millisecond
-	if timeout <= 0 {
-		timeout = 15 * time.Second
-	}
+func observationExpired(ctx context.Context) bool {
+	deadline, hasDeadline := ctx.Deadline()
+	return ctx.Err() != nil || (hasDeadline && !time.Now().Before(deadline))
+}
 
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
+func (e *Engine) waitForClickableButton(ctx context.Context, chat string, messageThreadID int, cmd protocol.Command, baseline state.ChatState, timeout time.Duration) (int, string, state.ChatState, error) {
+	baselineInteractive, _ := latestInteractiveMessage(baseline)
 	ticker := time.NewTicker(e.syncInterval)
 	defer ticker.Stop()
 
-	for {
+	for !observationExpired(ctx) {
 		select {
 		case <-ctx.Done():
-			return 0, "", state.ChatState{}, ctx.Err()
-		case <-deadline.C:
-			return 0, "", state.ChatState{}, &ProductFailure{Err: fmt.Errorf("button %q did not appear within %s", cmd.ButtonText, timeout)}
 		case <-ticker.C:
+			if observationExpired(ctx) {
+				continue
+			}
 			snapshot, err := e.transport.SyncChat(ctx, chat, messageThreadID, e.historyWindow)
+			if observationExpired(ctx) {
+				return 0, "", state.ChatState{}, fmt.Errorf("could not observe button %q within %s: %w", cmd.ButtonText, timeout, context.DeadlineExceeded)
+			}
 			if err != nil {
 				return 0, "", state.ChatState{}, err
 			}
@@ -719,6 +773,7 @@ func (e *Engine) waitForClickableButton(ctx context.Context, chat string, messag
 			return messageID, callbackData, snapshot, nil
 		}
 	}
+	return 0, "", state.ChatState{}, &ProductFailure{Err: fmt.Errorf("button %q did not appear within %s", cmd.ButtonText, timeout)}
 }
 
 func (e *Engine) waitForPostClickVisibleChange(ctx context.Context, chat string, messageThreadID int, cmd protocol.Command, baseline state.ChatState) error {
