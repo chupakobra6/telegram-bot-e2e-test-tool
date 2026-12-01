@@ -3,6 +3,7 @@ package scenario
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/igor/telegram-bot-e2e-test-tool/internal/protocol"
@@ -150,5 +151,15 @@ func TestUsesChatPlaceholder(t *testing.T) {
 	}
 	if !uses {
 		t.Fatal("expected placeholder to be detected")
+	}
+}
+
+func TestRenderedScenarioRejectsNoCommands(t *testing.T) {
+	err := ReadBytesWithOptions("empty.jsonl.tmpl", []byte("# prepared but no commands\n"), ReadOptions{}, func(protocol.Command) error {
+		t.Fatal("an empty source unexpectedly ran a command")
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "scenario has no commands") {
+		t.Fatalf("expected an empty scenario error, got %v", err)
 	}
 }

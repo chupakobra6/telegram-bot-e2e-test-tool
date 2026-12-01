@@ -201,6 +201,43 @@ func TestRunPreservesCompletedScenarioParseFailureAndPendingRemainder(t *testing
 	}
 }
 
+func TestRunRejectsAnEmptyFileScenarioAndPreservesEarlierEvidence(t *testing.T) {
+	for _, input := range []struct{ name, content string }{
+		{"zero bytes", ""},
+		{"only comments and blank lines", "\n  # notes, no command\n \t\n"},
+	} {
+		t.Run(input.name, func(t *testing.T) {
+			cfg := localConfig(t)
+			client := &localAuthorized{}
+			first := localScenario(t, "first.jsonl", sleepScenario)
+			empty := localScenario(t, "empty.jsonl", input.content)
+			last := localScenario(t, "last.jsonl", sleepScenario)
+			err := runScenarioCommand(cfg, client, []string{first, empty, last})
+			if err == nil || !strings.Contains(err.Error(), "scenario has no commands") {
+				t.Fatalf("expected an empty scenario error, got %v", err)
+			}
+			manifest, rows := readResult(t, cfg)
+			if manifest.Status != "failed" || len(rows) != 3 || rows[0].Status != "passed" ||
+				rows[1].Status != "failed" || rows[1].FailureStage != "read" ||
+				rows[1].PropertyStatus != "not_checked" || rows[2].Status != "not_run" {
+				t.Fatalf("unexpected result: status=%q rows=%+v", manifest.Status, rows)
+			}
+			if _, err := os.Stat(rows[0].RawJSON); err != nil {
+				t.Fatalf("preceding evidence lost: %v", err)
+			}
+		})
+	}
+}
+
+func TestInteractiveStreamCanEndWithNoCommands(t *testing.T) {
+	err := runCommandStream(context.Background(), nil, func(fn func(protocol.Command) error) error {
+		return protocol.ReadCommands(strings.NewReader(" \n# done\n"), fn)
+	})
+	if err != nil {
+		t.Fatalf("empty interactive stream failed: %v", err)
+	}
+}
+
 func TestRunReportsMissingInputAndAuthorizationFailure(t *testing.T) {
 	for _, authError := range []bool{false, true} {
 		t.Run(map[bool]string{false: "missing", true: "authorization"}[authError], func(t *testing.T) {
