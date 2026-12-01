@@ -167,6 +167,51 @@ func TestDocumentKindAndPlaceholder(t *testing.T) {
 	}
 }
 
+func TestProxyDialRedactsInvalidCredentialURL(t *testing.T) {
+	const username = "fixture-only-user"
+	const password = "fixture-only-password"
+	for _, variant := range []struct{ name, url string }{
+		{"invalid escape", "http://" + username + ":" + password + "%ZZ@proxy.invalid:8080"},
+		{"invalid port", "https://" + username + ":" + password + "@proxy.invalid:bad-port"},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			clearProxyEnv(t)
+			t.Setenv("ALL_PROXY", variant.url)
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			conn, err := proxyAwareDialContext(ctx, "tcp", "target.invalid:443")
+			if conn != nil {
+				_ = conn.Close()
+				t.Fatal("an invalid proxy URL opened a connection")
+			}
+			if err == nil {
+				t.Fatal("an invalid proxy URL was accepted")
+			}
+			message := err.Error()
+			if strings.Contains(message, username) || strings.Contains(message, password) || strings.Contains(message, variant.url) {
+				t.Fatal("proxy diagnostic exposed configured credentials")
+			}
+			if !strings.Contains(message, "ALL_PROXY") || !strings.Contains(message, "invalid proxy URL") {
+				t.Fatal("proxy diagnostic lost the setting name or the failure kind")
+			}
+		})
+	}
+}
+
+func TestParseProxyURLPreservesValidAuthenticatedSetting(t *testing.T) {
+	const username = "fixture-only-user"
+	const password = "fixture:@/%-only"
+	want := &url.URL{Scheme: "socks5", Host: "proxy.invalid:1080", User: url.UserPassword(username, password)}
+	got, err := parseProxyURL("ALL_PROXY", want.String())
+	if err != nil || got == nil || got.User == nil {
+		t.Fatal("valid authenticated proxy URL was rejected")
+	}
+	actual, present := got.User.Password()
+	if got.Scheme != want.Scheme || got.Host != want.Host || got.User.Username() != username || !present || actual != password {
+		t.Fatal("valid proxy routing or decoded credentials changed")
+	}
+}
+
 func clearProxyEnv(t *testing.T) {
 	t.Helper()
 	for _, key := range []string{

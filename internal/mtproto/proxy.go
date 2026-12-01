@@ -61,7 +61,8 @@ func resolveProxyURL(targetAddr string) (*url.URL, error) {
 func parseProxyURL(name string, value string) (*url.URL, error) {
 	parsed, err := url.Parse(strings.TrimSpace(value))
 	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", name, err)
+		// url.Error includes the raw URL, which may contain proxy credentials.
+		return nil, fmt.Errorf("parse %s: invalid proxy URL", name)
 	}
 	if parsed.Scheme == "" || parsed.Host == "" {
 		return nil, fmt.Errorf("%s must include scheme and host", name)
