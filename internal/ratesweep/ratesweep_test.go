@@ -404,9 +404,12 @@ func TestSweepInvalidatesRecommendationWhenLastFileCannotBeWritten(t *testing.T)
 func TestSweepDetectsInputsChangedDuringConfirmation(t *testing.T) {
 	opts := testOptions(t)
 	opts.MinActionSpacing = opts.MaxActionSpacing
+	// Confirmation writes a real file before returning the fake snapshot.
+	benchmark := strings.Replace(localBenchmark, `"timeout_ms":1`, `"timeout_ms":100`, 1)
+	opts.ScenarioPaths[0] = benchmarkFile(t, "changed-input.jsonl", benchmark)
 	session := &localSession{onSync: func(s *localSession) error {
 		if s.syncCalls == 2 {
-			if err := os.WriteFile(opts.ScenarioPaths[0], []byte(localBenchmark+"# changed during confirmation\n"), 0600); err != nil {
+			if err := os.WriteFile(opts.ScenarioPaths[0], []byte(benchmark+"# changed during confirmation\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
