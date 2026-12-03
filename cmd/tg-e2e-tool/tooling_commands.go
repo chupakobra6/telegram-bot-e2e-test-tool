@@ -22,7 +22,6 @@ import (
 const controlRequestTimeout = 3 * time.Minute
 
 type builtInSuite struct {
-	allScenarioRelPaths   []string
 	coreScenarioRelPaths  []string
 	timedSetupRelPaths    []string
 	timedObserveRelPaths  []string
@@ -34,26 +33,6 @@ type builtInSuite struct {
 }
 
 var defaultSuite = builtInSuite{
-	allScenarioRelPaths: []string{
-		"examples/suite/01-start-and-stale-dashboard.jsonl",
-		"examples/suite/02-dashboard-navigation-and-settings.jsonl",
-		"examples/suite/03-text-fast-path-complete.jsonl",
-		"examples/suite/04-name-only-edit-name.jsonl",
-		"examples/suite/05-edit-date-valid-invalid.jsonl",
-		"examples/suite/06-unsupported-document.jsonl",
-		"examples/suite/07-photo-unsupported.jsonl",
-		"examples/suite/08-product-close-and-stats.jsonl",
-		"examples/suite/09-voice-flow.jsonl",
-		"examples/suite/10-audio-flow.jsonl",
-		"examples/suite/11-timed-digest-setup.jsonl.tmpl",
-		"examples/suite/12-timed-digest-observe.jsonl",
-		"examples/suite/13-timed-digest-close-product.jsonl.tmpl",
-		"examples/suite/14-timed-digest-cleanup-observe.jsonl",
-		"examples/suite/15-dashboard-pagination.jsonl.tmpl",
-		"examples/suite/16-rapid-interaction-ordering.jsonl",
-		"examples/suite/21-draft-incomplete-and-delete.jsonl",
-		"examples/suite/22-product-discarded-and-deleted.jsonl",
-	},
 	coreScenarioRelPaths: []string{
 		"examples/suite/01-start-and-stale-dashboard.jsonl",
 		"examples/suite/02-dashboard-navigation-and-settings.jsonl",
@@ -114,9 +93,7 @@ func runScenarioCommand(cfg config.Config, client authorizedClient, scenarioPath
 	})
 }
 
-func runBlockCommand(cfg config.Config, client interface {
-	RunAuthorized(context.Context, func(context.Context, *mtproto.Session) error) error
-}, args []string) error {
+func runBlockCommand(cfg config.Config, client authorizedClient, args []string) error {
 	fs := flag.NewFlagSet("run-block", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	noReset := fs.Bool("no-reset", false, "skip /control/e2e/reset before the block")
@@ -153,9 +130,7 @@ func runBlockCommand(cfg config.Config, client interface {
 	})
 }
 
-func runTextMatrixCommand(cfg config.Config, client interface {
-	RunAuthorized(context.Context, func(context.Context, *mtproto.Session) error) error
-}, args []string) error {
+func runTextMatrixCommand(cfg config.Config, client authorizedClient, args []string) error {
 	fs := flag.NewFlagSet("run-text-matrix", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	casesFile := fs.String("cases", strings.TrimSpace(os.Getenv("CASES")), "path to the text cases file")
@@ -213,14 +188,7 @@ func runTextMatrixCommand(cfg config.Config, client interface {
 }
 
 func runSuiteCommand(cfg config.Config, client authorizedClient, repoRoot string) error {
-	paths := defaultSuite.scenarioPaths(repoRoot)
-	paths = append(paths, defaultSuite.timedSetupPaths(repoRoot)...)
-	paths = append(paths, defaultSuite.timedObservePaths(repoRoot)...)
-	paths = append(paths, defaultSuite.timedClosePaths(repoRoot)...)
-	paths = append(paths, defaultSuite.timedCleanupPaths(repoRoot)...)
-	paths = append(paths, defaultSuite.paginationPaths(repoRoot)...)
-	paths = append(paths, defaultSuite.rapidOrderingPaths(repoRoot)...)
-	return runRecorded(cfg, paths, func(result *runResult) error {
+	return runRecorded(cfg, defaultSuite.plannedPaths(repoRoot), func(result *runResult) error {
 		targetChat := strings.TrimSpace(os.Getenv("CHAT"))
 		if targetChat == "" {
 			return atStage("prepare", fmt.Errorf("CHAT is required"))
@@ -275,12 +243,19 @@ func pathScenarioSources(paths []string, targetChat string, runPrefix *string) (
 	return sources, nil
 }
 
-func (s builtInSuite) scenarioPaths(repoRoot string) []string {
-	paths := make([]string, 0, len(s.coreScenarioRelPaths))
-	for _, relPath := range s.coreScenarioRelPaths {
-		paths = append(paths, builtInRepoPath(repoRoot, relPath))
-	}
+func (s builtInSuite) plannedPaths(repoRoot string) []string {
+	paths := s.scenarioPaths(repoRoot)
+	paths = append(paths, s.timedSetupPaths(repoRoot)...)
+	paths = append(paths, s.timedObservePaths(repoRoot)...)
+	paths = append(paths, s.timedClosePaths(repoRoot)...)
+	paths = append(paths, s.timedCleanupPaths(repoRoot)...)
+	paths = append(paths, s.paginationPaths(repoRoot)...)
+	paths = append(paths, s.rapidOrderingPaths(repoRoot)...)
 	return paths
+}
+
+func (s builtInSuite) scenarioPaths(repoRoot string) []string {
+	return builtInRepoPaths(repoRoot, s.coreScenarioRelPaths)
 }
 
 func (s builtInSuite) timedSetupPaths(repoRoot string) []string {

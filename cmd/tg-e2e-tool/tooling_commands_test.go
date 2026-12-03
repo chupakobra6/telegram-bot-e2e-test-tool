@@ -3,11 +3,13 @@ package main
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
+	"strings"
 	"testing"
 
-	"github.com/igor/telegram-bot-e2e-test-tool/internal/fixturegen"
 	"github.com/igor/telegram-bot-e2e-test-tool/internal/protocol"
+	"github.com/igor/telegram-bot-e2e-test-tool/internal/scenario"
 )
 
 func TestDefaultSuiteMatchesBundledScenarioFiles(t *testing.T) {
@@ -17,39 +19,63 @@ func TestDefaultSuiteMatchesBundledScenarioFiles(t *testing.T) {
 		filepath.Join(repoRoot, "examples", "suite", "*.jsonl"),
 		filepath.Join(repoRoot, "examples", "suite", "*.jsonl.tmpl"),
 	}
-	got := make([]string, 0)
+	var bundled []string
 	for _, pattern := range patterns {
 		matches, err := filepath.Glob(pattern)
 		if err != nil {
 			t.Fatalf("Glob(%q) error = %v", pattern, err)
 		}
 		for _, match := range matches {
-			rel, err := filepath.Rel(repoRoot, match)
-			if err != nil {
-				t.Fatalf("Rel() error = %v", err)
-			}
-			got = append(got, filepath.ToSlash(rel))
+			bundled = append(bundled, match)
 		}
 	}
-	sort.Strings(got)
 
-	want := append([]string(nil), defaultSuite.allScenarioRelPaths...)
-	sort.Strings(want)
+	var planned []string
+	suiteDir := filepath.Join(repoRoot, "examples", "suite")
+	for _, path := range defaultSuite.plannedPaths(repoRoot) {
+		if filepath.Dir(path) == suiteDir {
+			planned = append(planned, path)
+		}
+	}
+	sort.Strings(bundled)
+	sort.Strings(planned)
 
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("bundled suite mismatch:\n got: %#v\nwant: %#v", got, want)
+	if !reflect.DeepEqual(planned, bundled) {
+		t.Fatalf("planned suite does not match bundled files:\n plan: %v\nfiles: %v", planned, bundled)
 	}
 }
 
 func TestDefaultSuiteRequiresAllBundledFixtures(t *testing.T) {
-	want := []string{
-		fixturegen.PhotoFixtureName,
-		fixturegen.DocumentFixtureName,
-		fixturegen.VoiceFixtureName,
-		fixturegen.AudioFixtureName,
+	repoRoot := detectRepoRoot()
+	runPrefix := "testrun"
+	sources, err := pathScenarioSources(defaultSuite.plannedPaths(repoRoot), "@example_bot", &runPrefix)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(defaultSuite.requiredFixtureNames, want) {
-		t.Fatalf("requiredFixtureNames = %#v, want %#v", defaultSuite.requiredFixtureNames, want)
+	plannedFixtures := defaultSuite.requiredFixturePaths(repoRoot)
+	exercised := make(map[string]bool)
+	fixturePrefix := filepath.FromSlash(scenario.DefaultFixtureDir) + string(filepath.Separator)
+	for _, source := range sources {
+		if err := source.Read(func(cmd protocol.Command) error {
+			for _, path := range append([]string{cmd.Path}, cmd.Paths...) {
+				if strings.HasPrefix(path, fixturePrefix) {
+					exercised[filepath.Join(repoRoot, path)] = true
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path := range exercised {
+		if !slices.Contains(plannedFixtures, path) {
+			t.Errorf("suite references %s without preparing it", path)
+		}
+	}
+	for _, path := range plannedFixtures {
+		if !exercised[path] {
+			t.Errorf("suite prepares unused fixture %s", path)
+		}
 	}
 }
 
