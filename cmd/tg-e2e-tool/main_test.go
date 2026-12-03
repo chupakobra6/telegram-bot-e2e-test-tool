@@ -18,6 +18,22 @@ import (
 	"github.com/igor/telegram-bot-e2e-test-tool/internal/transcript"
 )
 
+func TestHelpDoesNotRequireValidConfiguration(t *testing.T) {
+	t.Setenv("TG_E2E_APP_ID", "invalid")
+	out, err := os.CreateTemp(t.TempDir(), "help")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	if status := run([]string{"--help"}, os.Stdin, out, out); status != 0 {
+		t.Fatalf("help status = %d", status)
+	}
+	data, err := os.ReadFile(out.Name())
+	if err != nil || !bytes.Contains(data, []byte("usage: tg-e2e-tool")) {
+		t.Fatalf("help output = %q, err = %v", data, err)
+	}
+}
+
 func TestLoadToolDotEnvPrefersWorkingDirectoryAndFallsBackToRepoRoot(t *testing.T) {
 	repoRoot := t.TempDir()
 	cwd := t.TempDir()

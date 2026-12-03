@@ -66,6 +66,11 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 		printUsage(stderr)
 		return 2
 	}
+	switch args[0] {
+	case "help", "--help", "-h":
+		printUsage(stdout)
+		return 0
+	}
 	repoRoot := detectRepoRoot()
 	if err := loadToolDotEnv(repoRoot); err != nil {
 		return printError(stderr, 1, err)
@@ -77,9 +82,6 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 	cfg = cfg.WithRoot(repoRoot)
 	client := mtproto.New(cfg)
 	switch args[0] {
-	case "help", "--help", "-h":
-		printUsage(stdout)
-		return 0
 	case "fixtures":
 		if err := runFixturesCommand(cfg, repoRoot); err != nil {
 			return printError(stderr, 1, err)
