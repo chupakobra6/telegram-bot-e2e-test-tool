@@ -39,7 +39,7 @@ help:
 	@printf "  make chats          # list visible chats/groups and optional forum topics/admins (CHAT_FILTER=..., CHAT_TOPICS=1)\\n"
 	@printf "  make interactive    # JSONL interactive mode\\n"
 	@printf "  make run-scenario   # run one or more JSONL scenarios (SCENARIO=..., CHAT=...)\\n"
-	@printf "  make run-block      # run a stateful block with optional reset/template rendering (SCENARIO=..., CHAT=..., RUN_BLOCK_ARGS=...)\\n"
+	@printf "  make run-block      # run a stateful block with optional reset/template rendering (SCENARIO=..., CHAT=..., CONTROL_URL=..., RUN_BLOCK_ARGS=...)\\n"
 	@printf "  make run-text-matrix # run a text-case matrix from CASES=... (CHAT=...)\\n"
 	@printf "  make fixtures       # generate local media fixtures under the session lock\\n"
 	@printf "  make run-suite      # prepare missing fixtures and run the full Shelfy suite under one lock (CHAT=...)\\n"
@@ -74,7 +74,7 @@ run-scenario:
 	CHAT="$(CHAT)" $(CLI) run-scenario $(SCENARIO)
 
 run-block:
-	CHAT="$(CHAT)" CONTROL_URL="$(CONTROL_URL)" SHELFY_DEV_CONTROL_URL="$(SHELFY_DEV_CONTROL_URL)" RUN_PREFIX="$(RUN_PREFIX)" $(CLI) run-block $(RUN_BLOCK_ARGS) $(SCENARIO)
+	$(CLI) run-block $(RUN_BLOCK_ARGS) $(SCENARIO)
 
 run-text-matrix:
 	CHAT="$(CHAT)" $(CLI) run-text-matrix --cases "$(CASES)" $(if $(strip $(CANCEL_BUTTON_TEXT)),--cancel-button "$(CANCEL_BUTTON_TEXT)",) --wait-timeout-ms "$(or $(WAIT_TIMEOUT_MS),12000)" $(TEXT_MATRIX_ARGS)

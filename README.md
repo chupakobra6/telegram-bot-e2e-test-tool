@@ -151,7 +151,7 @@ go run ./cmd/tg-e2e-tool run-scenario \
 
 ## Тестовые файлы и протоколы выполнения
 
-`make fixtures` захватывает блокировку сессии и создаёт:
+`make fixtures` захватывает блокировку сессии и создаёт шесть локальных файлов. Для генерации аудио нужен `ffmpeg` с кодировщиками `libopus` и `libmp3lame`. Для речевых файлов используй macOS `say` с голосом Milena или ранее подготовленные файлы. [Условия запуска без речевого синтеза](docs/setup.md#7-подготовить-тестовые-медиа).
 
 - `artifacts/fixtures/e2e-photo.png`
 - `artifacts/fixtures/e2e-receipt.png`

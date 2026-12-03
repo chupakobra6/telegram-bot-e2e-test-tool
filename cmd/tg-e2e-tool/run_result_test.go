@@ -96,7 +96,8 @@ func TestBlockOwnershipIncludesResetExecutionAndCleanup(t *testing.T) {
 	}))
 	defer server.Close()
 	client := &localAuthorized{}
-	args := []string{"--control-url", server.URL, "--clear-time", path}
+	t.Setenv("CONTROL_URL", server.URL)
+	args := []string{"--clear-time", path}
 	owner, err := runlock.Acquire(cfg.RuntimeLockPath())
 	if err != nil {
 		t.Fatal(err)

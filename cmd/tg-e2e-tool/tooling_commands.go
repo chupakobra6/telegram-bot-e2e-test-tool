@@ -294,9 +294,6 @@ func defaultControlURL() string {
 	if value := strings.TrimSpace(os.Getenv("CONTROL_URL")); value != "" {
 		return value
 	}
-	if value := strings.TrimSpace(os.Getenv("SHELFY_DEV_CONTROL_URL")); value != "" {
-		return value
-	}
 	return "http://127.0.0.1:8081"
 }
 
