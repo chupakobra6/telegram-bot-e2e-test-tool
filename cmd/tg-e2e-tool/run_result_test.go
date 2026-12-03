@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -406,26 +407,88 @@ func TestSuiteFixtureGenerationFailureIsPartOfCurrentRun(t *testing.T) {
 	defer owner.Release()
 }
 
-func TestSuiteReusesCompleteFixtureSetWithoutGenerator(t *testing.T) {
+func TestSuiteRunsWithLocalControlAndExistingFixtures(t *testing.T) {
 	cfg := localConfig(t)
 	root := t.TempDir()
-	client := &localAuthorized{err: errors.New("stop before Telegram")}
 	t.Setenv("CHAT", "@fake")
 	t.Setenv("TG_E2E_FIXTURE_DIR", "")
 	t.Setenv("PATH", t.TempDir())
-	for _, path := range defaultSuite.requiredFixturePaths(root) {
+
+	// The production suite runs all phases against temporary JSONL. Sleep has
+	// no transport dependency, so localAuthorized cannot contact Telegram.
+	planned := defaultSuite.plannedPaths(root)
+	fixtures := defaultSuite.requiredFixturePaths(root)
+	write := func(path, body string) {
+		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte("existing local fixture"), 0600); err != nil {
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	err := runSuiteCommand(cfg, client, root)
-	if err == nil || !strings.Contains(err.Error(), "stop before Telegram") || client.calls != 1 {
-		t.Fatalf("fixture set regenerated: %v; calls=%d", err, client.calls)
+	for _, path := range planned {
+		write(path, sleepScenario)
 	}
-	for _, path := range defaultSuite.requiredFixturePaths(root) {
+	for _, path := range fixtures {
+		write(path, "existing local fixture")
+	}
+
+	for _, failDue := range []bool{false, true} {
+		t.Run(map[bool]string{false: "all phases", true: "controlled failure"}[failDue], func(t *testing.T) {
+			requests := []string{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				if failDue && r.URL.Path == "/control/jobs/run-due" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("CONTROL_URL", server.URL)
+			client := &localAuthorized{}
+			err := runSuiteCommand(cfg, client, root)
+			if client.calls != 1 || (err != nil) != failDue {
+				t.Fatalf("run error=%v authorization calls=%d", err, client.calls)
+			}
+			want := []string{"POST /control/time/clear", "POST /control/e2e/reset",
+				"POST /control/e2e/reset", "POST /control/time/set", "POST /control/jobs/run-due"}
+			if !failDue {
+				want = append(want, "POST /control/digests/reconcile")
+			}
+			want = append(want, "POST /control/time/clear")
+			if !failDue {
+				want = append(want, "POST /control/e2e/reset", "POST /control/e2e/reset")
+			}
+			if !slices.Equal(requests, want) {
+				t.Fatalf("control requests = %v, want %v", requests, want)
+			}
+
+			manifest, rows := readResult(t, cfg)
+			status, completed := "passed", len(planned)
+			if failDue {
+				status, completed = "failed", len(defaultSuite.scenarioPaths(root))+len(defaultSuite.timedSetupPaths(root))
+				if len(rows) != len(planned)+1 || rows[len(planned)].FailureStage != "prepare" {
+					t.Fatalf("missing current run failure: rows=%d", len(rows))
+				}
+			} else if len(rows) != len(planned) {
+				t.Fatalf("published %d rows for %d scenarios", len(rows), len(planned))
+			}
+			if manifest.Status != status {
+				t.Fatalf("manifest status = %s, want %s", manifest.Status, status)
+			}
+			for i, path := range planned {
+				wantExecution := "not_run"
+				if i < completed {
+					wantExecution = "passed"
+				}
+				row := rows[i]
+				if row.ScenarioPath != path || row.ExecutionStatus != wantExecution || row.PropertyStatus != "not_checked" {
+					t.Fatalf("unexpected scenario result at %d: %+v", i, row)
+				}
+			}
+		})
+	}
+	for _, path := range fixtures {
 		body, err := os.ReadFile(path)
 		if err != nil || string(body) != "existing local fixture" {
 			t.Fatalf("fixture changed: %s %v", body, err)
