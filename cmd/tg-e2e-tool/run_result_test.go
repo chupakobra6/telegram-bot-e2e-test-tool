@@ -51,6 +51,7 @@ func (s *testControlSession) ResolveUserID(_ context.Context, chat string) (int6
 
 const fakeControlBinding = "bound-test-instance"
 const fakeControlIdentity = `{"user_id":42,"bot_id":900,"binding":"` + fakeControlBinding + `"}`
+const fakeControlSuccess = `{"ok":true}`
 
 func (c *localAuthorized) RunAuthorized(ctx context.Context, fn func(context.Context, *mtproto.Session) error) error {
 	c.calls++
@@ -119,7 +120,9 @@ func TestBlockOwnershipIncludesResetExecutionAndCleanup(t *testing.T) {
 		}
 		if r.Method == http.MethodGet {
 			_, _ = w.Write([]byte(fakeControlIdentity))
+			return
 		}
+		_, _ = w.Write([]byte(fakeControlSuccess))
 	}))
 	defer server.Close()
 	client := &localAuthorized{}
@@ -208,7 +211,9 @@ func TestBlockReportsResetAndCleanupErrorsAndInvalidatesOldRun(t *testing.T) {
 				}
 				if r.URL.Path == failPath {
 					http.Error(w, "failed", 503)
+					return
 				}
+				_, _ = w.Write([]byte(fakeControlSuccess))
 			}))
 			defer server.Close()
 			err := runBlockCommand(cfg, client, []string{"--control-url", server.URL, "--clear-time", path})
@@ -521,7 +526,9 @@ func TestSuiteRunsWithLocalControlAndExistingFixtures(t *testing.T) {
 				}
 				if failDue && r.URL.Path == "/control/e2e/actions/jobs/run-due" {
 					w.WriteHeader(http.StatusServiceUnavailable)
+					return
 				}
+				_, _ = w.Write([]byte(fakeControlSuccess))
 			}))
 			defer server.Close()
 			t.Setenv("CONTROL_URL", server.URL)

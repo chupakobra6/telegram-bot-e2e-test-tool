@@ -81,11 +81,13 @@ func TestBlockExecutesVerifiedSnapshotAndAllowsWithoutControl(t *testing.T) {
 				switch r.URL.Path {
 				case "/control/e2e/identity":
 					_, _ = w.Write([]byte(fakeControlIdentity))
+					return
 				case "/control/e2e/actions/reset":
 					if err := os.WriteFile(path, []byte(`{"action":"select_chat","chat":"@other"}`), 0600); err != nil {
 						t.Error(err)
 					}
 				}
+				_, _ = w.Write([]byte(fakeControlSuccess))
 			}))
 			defer server.Close()
 			t.Setenv("CONTROL_URL", server.URL)
@@ -116,5 +118,66 @@ func TestBlockRejectsLegacyIdentityWithoutBinding(t *testing.T) {
 	}
 	if !slices.Equal(requests, []string{"GET /control/e2e/identity"}) {
 		t.Fatalf("control requests = %v, want identity GET only", requests)
+	}
+}
+
+func TestBlockRequiresControlActionReceipt(t *testing.T) {
+	tests := []struct {
+		name        string
+		status      int
+		body        string
+		wantMessage string
+	}{
+		{"valid extra fields", 200, `{"ok":true,"deleted":{"drafts":2}}`, ""},
+		{"HTML from default route", 200, "<html>private fixture detail</html>", "expected a JSON object with ok=true"},
+		{"missing ok", 200, `{"deleted":{"drafts":2}}`, "expected a JSON object with ok=true"},
+		{"false ok", 200, `{"ok":false}`, "expected a JSON object with ok=true"},
+		{"malformed", 200, `{"ok":true`, "expected a JSON object with ok=true"},
+		{"empty success", 204, "", "expected a JSON object with ok=true"},
+		{"multiple documents", 200, `{"ok":true} {"ok":true}`, "expected a JSON object with ok=true"},
+		{"oversized", 200, `{"ok":true}` + strings.Repeat(" ", 2<<20), "response exceeds"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := localConfig(t)
+			t.Setenv("CHAT", "@fake")
+			path := localScenario(t, "block.jsonl", sleepScenario)
+			var requests []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				switch r.URL.Path {
+				case "/control/e2e/identity":
+					_, _ = w.Write([]byte(fakeControlIdentity))
+				case "/control/e2e/actions/reset":
+					w.WriteHeader(tt.status)
+					_, _ = w.Write([]byte(tt.body))
+				case "/control/e2e/actions/time/clear":
+					if r.Header.Get(controlBindingHeader) != fakeControlBinding {
+						t.Error("cleanup did not keep the verified instance binding")
+					}
+					_, _ = w.Write([]byte(fakeControlSuccess))
+				}
+			}))
+			defer server.Close()
+			t.Setenv("CONTROL_URL", server.URL)
+			err := runBlockCommand(cfg, &localAuthorized{}, []string{"--clear-time", path})
+			if tt.wantMessage == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err == nil || !strings.Contains(err.Error(), tt.wantMessage) || strings.Contains(err.Error(), "private fixture detail") {
+					t.Fatalf("error = %v, want %q without raw response", err, tt.wantMessage)
+				}
+				manifest, rows := readResult(t, cfg)
+				if manifest.Status != "failed" || rows[0].ExecutionStatus != "not_run" {
+					t.Fatalf("unexpected action failure result: %+v %+v", manifest, rows)
+				}
+			}
+			want := []string{"GET /control/e2e/identity", "POST /control/e2e/actions/reset", "POST /control/e2e/actions/time/clear"}
+			if !slices.Equal(requests, want) {
+				t.Fatalf("control requests = %v, want %v", requests, want)
+			}
+		})
 	}
 }

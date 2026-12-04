@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 )
 
 const controlRequestTimeout = 3 * time.Minute
+const maxControlResponseBytes = 1 << 20
 
 type builtInSuite struct {
 	coreScenarioRelPaths  []string
@@ -354,7 +356,18 @@ func (c boundControl) postJSON(action string, payload any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("control endpoint %s returned %s", path, resp.Status)
+		return fmt.Errorf("control endpoint %s returned HTTP %d", path, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxControlResponseBytes+1))
+	if err != nil {
+		return fmt.Errorf("could not read response from control endpoint %s: %w", path, err)
+	}
+	if len(body) > maxControlResponseBytes {
+		return fmt.Errorf("control endpoint %s response exceeds %d bytes", path, maxControlResponseBytes)
+	}
+	var receipt map[string]json.RawMessage
+	if err := json.Unmarshal(body, &receipt); err != nil || !bytes.Equal(receipt["ok"], []byte("true")) {
+		return fmt.Errorf("control endpoint %s: expected a JSON object with ok=true", path)
 	}
 	return nil
 }
