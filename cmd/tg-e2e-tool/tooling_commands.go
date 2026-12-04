@@ -93,7 +93,7 @@ func runScenarioCommand(cfg config.Config, client authorizedClient, scenarioPath
 	})
 }
 
-func runBlockCommand(cfg config.Config, client authorizedClient, args []string) error {
+func runBlockCommand(cfg config.Config, client controlClient, args []string) error {
 	fs := flag.NewFlagSet("run-block", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	noReset := fs.Bool("no-reset", false, "skip /control/e2e/reset before the block")
@@ -116,6 +116,12 @@ func runBlockCommand(cfg config.Config, client authorizedClient, args []string) 
 			return atStage("read", err)
 		}
 		return atStage("authorize", client.RunAuthorized(context.Background(), func(ctx context.Context, session *mtproto.Session) (runErr error) {
+			if !*noReset || *clearTime {
+				sources, err = bindControlScenarios(ctx, client.controlIdentity(session), *controlURL, targetChat, sources)
+				if err != nil {
+					return atStage("prepare", err)
+				}
+			}
 			if *clearTime {
 				defer func() {
 					runErr = errors.Join(runErr, atStage("cleanup", postControl(*controlURL, "/control/time/clear")))
@@ -189,7 +195,7 @@ func runTextMatrixCommand(cfg config.Config, client authorizedClient, args []str
 	})
 }
 
-func runSuiteCommand(cfg config.Config, client authorizedClient, repoRoot string) error {
+func runSuiteCommand(cfg config.Config, client controlClient, repoRoot string) error {
 	return runRecorded(cfg, defaultSuite.plannedPaths(repoRoot), func(result *runResult) error {
 		targetChat := strings.TrimSpace(os.Getenv("CHAT"))
 		if targetChat == "" {
@@ -200,29 +206,41 @@ func runSuiteCommand(cfg config.Config, client authorizedClient, repoRoot string
 		}
 		controlURL := defaultControlURL()
 		return atStage("authorize", client.RunAuthorized(context.Background(), func(ctx context.Context, session *mtproto.Session) error {
+			prefix := defaultRunPrefix()
+			sources, err := pathScenarioSources(defaultSuite.plannedPaths(repoRoot), targetChat, &prefix)
+			if err != nil {
+				return atStage("read", err)
+			}
+			bound, err := bindControlScenarios(ctx, client.controlIdentity(session), controlURL, targetChat, sources)
+			if err != nil {
+				return atStage("prepare", err)
+			}
+			byPath := make(map[string]scenarioSource, len(bound))
+			for _, source := range bound {
+				byPath[source.ScenarioPath] = source
+			}
 			if err := postControl(controlURL, "/control/time/clear"); err != nil {
 				return atStage("prepare", err)
 			}
 			if err := postControl(controlURL, "/control/e2e/reset"); err != nil {
 				return atStage("prepare", err)
 			}
-			if err := runSuitePhase(ctx, session, result, "core", defaultSuite.scenarioPaths(repoRoot), targetChat, nil); err != nil {
+			if err := runSuitePhase(ctx, session, result, "core", defaultSuite.scenarioPaths(repoRoot), byPath); err != nil {
 				return err
 			}
-			if err := runTimedDigestSuite(ctx, session, repoRoot, targetChat, controlURL, result); err != nil {
-				return err
-			}
-			if err := postControl(controlURL, "/control/e2e/reset"); err != nil {
-				return atStage("prepare", err)
-			}
-			prefix := defaultRunPrefix()
-			if err := runSuitePhase(ctx, session, result, "pagination", defaultSuite.paginationPaths(repoRoot), targetChat, &prefix); err != nil {
+			if err := runTimedDigestSuite(ctx, session, repoRoot, controlURL, result, byPath); err != nil {
 				return err
 			}
 			if err := postControl(controlURL, "/control/e2e/reset"); err != nil {
 				return atStage("prepare", err)
 			}
-			return runSuitePhase(ctx, session, result, "ordering", defaultSuite.rapidOrderingPaths(repoRoot), targetChat, nil)
+			if err := runSuitePhase(ctx, session, result, "pagination", defaultSuite.paginationPaths(repoRoot), byPath); err != nil {
+				return err
+			}
+			if err := postControl(controlURL, "/control/e2e/reset"); err != nil {
+				return atStage("prepare", err)
+			}
+			return runSuitePhase(ctx, session, result, "ordering", defaultSuite.rapidOrderingPaths(repoRoot), byPath)
 		}))
 	})
 }
@@ -330,8 +348,7 @@ func postControlJSON(baseURL, path string, payload any) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: controlRequestTimeout}
-	resp, err := client.Do(req)
+	resp, err := controlHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -342,12 +359,11 @@ func postControlJSON(baseURL, path string, payload any) error {
 	return nil
 }
 
-func runTimedDigestSuite(ctx context.Context, session *mtproto.Session, repoRoot, targetChat, controlURL string, result *runResult) (runErr error) {
-	prefix := defaultRunPrefix()
+func runTimedDigestSuite(ctx context.Context, session *mtproto.Session, repoRoot, controlURL string, result *runResult, byPath map[string]scenarioSource) (runErr error) {
 	if err := postControl(controlURL, "/control/e2e/reset"); err != nil {
 		return atStage("prepare", err)
 	}
-	if err := runSuitePhase(ctx, session, result, "timed-digest-setup", defaultSuite.timedSetupPaths(repoRoot), targetChat, &prefix); err != nil {
+	if err := runSuitePhase(ctx, session, result, "timed-digest-setup", defaultSuite.timedSetupPaths(repoRoot), byPath); err != nil {
 		return err
 	}
 	digestAt, err := nextDigestTriggerTime()
@@ -364,25 +380,27 @@ func runTimedDigestSuite(ctx context.Context, session *mtproto.Session, repoRoot
 	if err := postControlJSON(controlURL, "/control/jobs/run-due", map[string]any{"include_maintenance": true}); err != nil {
 		return atStage("prepare", err)
 	}
-	if err := runSuitePhase(ctx, session, result, "timed-digest-observe", defaultSuite.timedObservePaths(repoRoot), targetChat, nil); err != nil {
+	if err := runSuitePhase(ctx, session, result, "timed-digest-observe", defaultSuite.timedObservePaths(repoRoot), byPath); err != nil {
 		return err
 	}
-	if err := runSuitePhase(ctx, session, result, "timed-digest-close", defaultSuite.timedClosePaths(repoRoot), targetChat, &prefix); err != nil {
+	if err := runSuitePhase(ctx, session, result, "timed-digest-close", defaultSuite.timedClosePaths(repoRoot), byPath); err != nil {
 		return err
 	}
 	if err := postControl(controlURL, "/control/digests/reconcile"); err != nil {
 		return atStage("prepare", err)
 	}
-	return runSuitePhase(ctx, session, result, "timed-digest-cleanup", defaultSuite.timedCleanupPaths(repoRoot), targetChat, nil)
+	return runSuitePhase(ctx, session, result, "timed-digest-cleanup", defaultSuite.timedCleanupPaths(repoRoot), byPath)
 }
 
-func runSuitePhase(ctx context.Context, session *mtproto.Session, result *runResult, phase string, paths []string, targetChat string, prefix *string) error {
-	sources, err := pathScenarioSources(paths, targetChat, prefix)
-	if err != nil {
-		return atStage("read", err)
-	}
-	for _, source := range sources {
+func runSuitePhase(ctx context.Context, session *mtproto.Session, result *runResult, phase string, paths []string, byPath map[string]scenarioSource) error {
+	sources := make([]scenarioSource, 0, len(paths))
+	for _, path := range paths {
+		source, ok := byPath[path]
+		if !ok {
+			return atStage("read", fmt.Errorf("scenario was not verified: %s", path))
+		}
 		fmt.Fprintf(os.Stdout, "==> [%s] %s\n", phase, source.ScenarioPath)
+		sources = append(sources, source)
 	}
 	return result.execute(ctx, session, sources)
 }

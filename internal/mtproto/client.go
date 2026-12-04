@@ -41,6 +41,7 @@ type Session struct {
 	raw    *tg.Client
 	sender *message.Sender
 	cache  map[string]resolvedTarget
+	selfID int64
 
 	mu              sync.Mutex
 	nextActionAt    time.Time
@@ -220,8 +221,27 @@ func (c *Client) RunAuthorized(ctx context.Context, fn func(context.Context, *Se
 			pinnedCache:    map[pinnedCacheKey]pinnedCacheEntry{},
 			retryFloodWait: true,
 		}
+		if status.User != nil {
+			session.selfID = status.User.ID
+		}
 		return fn(runCtx, session)
 	})
+}
+
+func (s *Session) SelfID() int64 {
+	return s.selfID
+}
+
+func (s *Session) ResolveUserID(ctx context.Context, chat string) (int64, error) {
+	target, err := s.resolveTarget(ctx, chat)
+	if err != nil {
+		return 0, err
+	}
+	user, ok := target.InputPeer.(*tg.InputPeerUser)
+	if !ok {
+		return 0, fmt.Errorf("chat %q is not a private user peer", chat)
+	}
+	return user.UserID, nil
 }
 
 func unauthorizedRuntimeError(sessionPath string) error {

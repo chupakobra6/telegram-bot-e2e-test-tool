@@ -35,6 +35,36 @@ func TestTopicRepliesRequestUsesMessageThreadID(t *testing.T) {
 	}
 }
 
+func TestResolveUserIDReadsPrivatePeerAndRejectsSameIDGroup(t *testing.T) {
+	mock := newTestInvoker(t)
+	session := &Session{raw: tg.NewClient(mock), selfID: 42, cache: map[string]resolvedTarget{}}
+	user := &tg.User{ID: 900, Bot: true}
+	user.SetAccessHash(12)
+	mock.expect(func(input bin.Encoder) {
+		request, ok := input.(*tg.ContactsResolveUsernameRequest)
+		if !ok || request.Username != "test_bot" {
+			t.Fatalf("unexpected identity request %T", input)
+		}
+	}, tg.ContactsResolvedPeer{Peer: &tg.PeerUser{UserID: 900}, Users: []tg.UserClass{user}})
+	mock.expect(func(input bin.Encoder) {
+		request, ok := input.(*tg.ContactsResolveUsernameRequest)
+		if !ok || request.Username != "wrong_group" {
+			t.Fatalf("unexpected identity request %T", input)
+		}
+	}, tg.ContactsResolvedPeer{Peer: &tg.PeerChat{ChatID: 900}, Chats: []tg.ChatClass{&tg.Chat{ID: 900}}})
+	for _, alias := range []string{"@test_bot", "900"} {
+		if id, err := session.ResolveUserID(t.Context(), alias); id != 900 || err != nil {
+			t.Fatalf("ResolveUserID(%q) = %d, %v", alias, id, err)
+		}
+	}
+	if id, err := session.ResolveUserID(t.Context(), "@wrong_group"); id != 0 || err == nil {
+		t.Fatalf("group with same numeric ID was accepted: %d, %v", id, err)
+	}
+	if session.SelfID() != 42 || len(mock.expectations) != 0 {
+		t.Fatalf("self=%d, pending RPCs=%d", session.SelfID(), len(mock.expectations))
+	}
+}
+
 func TestSendTextInTopicUsesReplyToThreadStarter(t *testing.T) {
 	mock := newTestInvoker(t)
 	raw := tg.NewClient(mock)
@@ -182,6 +212,8 @@ func (i *testInvoker) Invoke(_ context.Context, input bin.Encoder, output bin.De
 			i.t.Fatalf("result type = %T, want tg.MessagesMessagesClass", expectation.result)
 		}
 		out.Messages = result
+	case *tg.ContactsResolvedPeer:
+		*out = expectation.result.(tg.ContactsResolvedPeer)
 	default:
 		i.t.Fatalf("output type = %T", output)
 	}

@@ -24,9 +24,32 @@ import (
 )
 
 type localAuthorized struct {
-	calls int
-	err   error
+	calls    int
+	err      error
+	identity *testControlSession
 }
+
+func (c *localAuthorized) controlIdentity(*mtproto.Session) controlSession {
+	if c.identity != nil {
+		return c.identity
+	}
+	return &testControlSession{self: 42, users: map[string]int64{"@fake": 900}}
+}
+
+type testControlSession struct {
+	self  int64
+	users map[string]int64
+}
+
+func (s *testControlSession) SelfID() int64 {
+	return s.self
+}
+
+func (s *testControlSession) ResolveUserID(_ context.Context, chat string) (int64, error) {
+	return s.users[chat], nil
+}
+
+const fakeControlIdentity = `{"user_id":42,"bot_id":900}`
 
 func (c *localAuthorized) RunAuthorized(ctx context.Context, fn func(context.Context, *mtproto.Session) error) error {
 	c.calls++
@@ -93,6 +116,9 @@ func TestBlockOwnershipIncludesResetExecutionAndCleanup(t *testing.T) {
 		if !errors.Is(err, runlock.ErrAlreadyLocked) {
 			t.Errorf("lock error: %v", err)
 		}
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(fakeControlIdentity))
+		}
 	}))
 	defer server.Close()
 	client := &localAuthorized{}
@@ -121,7 +147,7 @@ func TestBlockOwnershipIncludesResetExecutionAndCleanup(t *testing.T) {
 	if client.calls != 1 {
 		t.Fatalf("authorization calls = %d, want 1", client.calls)
 	}
-	if strings.Join(requests, ",") != "/control/e2e/reset,/control/time/clear" {
+	if strings.Join(requests, ",") != "/control/e2e/identity,/control/e2e/reset,/control/time/clear" {
 		t.Fatal(requests)
 	}
 	manifest, rows := readResult(t, cfg)
@@ -175,6 +201,10 @@ func TestBlockReportsResetAndCleanupErrorsAndInvalidatesOldRun(t *testing.T) {
 			var requests []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests = append(requests, r.URL.Path)
+				if r.Method == http.MethodGet {
+					_, _ = w.Write([]byte(fakeControlIdentity))
+					return
+				}
 				if r.URL.Path == failPath {
 					http.Error(w, "failed", 503)
 				}
@@ -184,8 +214,8 @@ func TestBlockReportsResetAndCleanupErrorsAndInvalidatesOldRun(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), failPath) {
 				t.Fatalf("expected %s: %v", failPath, err)
 			}
-			if !slices.Equal(requests, []string{"/control/e2e/reset", "/control/time/clear"}) {
-				t.Fatalf("control requests = %v, want reset then cleanup at the CLI override", requests)
+			if !slices.Equal(requests, []string{"/control/e2e/identity", "/control/e2e/reset", "/control/time/clear"}) {
+				t.Fatalf("control requests = %v, want identity then reset and cleanup at the CLI override", requests)
 			}
 			manifest, rows := readResult(t, cfg)
 			if manifest.RunID == old.RunID || manifest.Status != "failed" {
@@ -479,6 +509,10 @@ func TestSuiteRunsWithLocalControlAndExistingFixtures(t *testing.T) {
 			requests := []string{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests = append(requests, r.Method+" "+r.URL.Path)
+				if r.Method == http.MethodGet {
+					_, _ = w.Write([]byte(fakeControlIdentity))
+					return
+				}
 				if failDue && r.URL.Path == "/control/jobs/run-due" {
 					w.WriteHeader(http.StatusServiceUnavailable)
 				}
@@ -490,7 +524,7 @@ func TestSuiteRunsWithLocalControlAndExistingFixtures(t *testing.T) {
 			if client.calls != 1 || (err != nil) != failDue {
 				t.Fatalf("run error=%v authorization calls=%d", err, client.calls)
 			}
-			want := []string{"POST /control/time/clear", "POST /control/e2e/reset",
+			want := []string{"GET /control/e2e/identity", "POST /control/time/clear", "POST /control/e2e/reset",
 				"POST /control/e2e/reset", "POST /control/time/set", "POST /control/jobs/run-due"}
 			if !failDue {
 				want = append(want, "POST /control/digests/reconcile")
@@ -528,6 +562,23 @@ func TestSuiteRunsWithLocalControlAndExistingFixtures(t *testing.T) {
 			}
 		})
 	}
+	t.Run("wrong chat in final phase", func(t *testing.T) {
+		write(planned[len(planned)-1], strings.ReplaceAll(sleepScenario, "@fake", "@other"))
+		var requests []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests = append(requests, r.Method+" "+r.URL.Path)
+			_, _ = w.Write([]byte(fakeControlIdentity))
+		}))
+		defer server.Close()
+		t.Setenv("CONTROL_URL", server.URL)
+		client := &localAuthorized{identity: &testControlSession{self: 42, users: map[string]int64{"@fake": 900, "@other": 901}}}
+		if err := runSuiteCommand(cfg, client, root); err == nil || !strings.Contains(err.Error(), "control bot") {
+			t.Fatalf("run error=%v, want wrong-target rejection", err)
+		}
+		if !slices.Equal(requests, []string{"GET /control/e2e/identity"}) {
+			t.Fatalf("control requests = %v, want identity GET only", requests)
+		}
+	})
 	for _, path := range fixtures {
 		body, err := os.ReadFile(path)
 		if err != nil || string(body) != "existing local fixture" {

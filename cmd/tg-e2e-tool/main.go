@@ -139,7 +139,7 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 			return printError(stderr, 1, err)
 		}
 	case "run-block":
-		err = runBlockCommand(cfg, client, args[1:])
+		err = runBlockCommand(cfg, liveControlClient{client}, args[1:])
 		if err != nil {
 			return printError(stderr, 1, err)
 		}
@@ -149,7 +149,7 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 			return printError(stderr, 1, err)
 		}
 	case "run-suite":
-		err = runSuiteCommand(cfg, client, repoRoot)
+		err = runSuiteCommand(cfg, liveControlClient{client}, repoRoot)
 		if err != nil {
 			return printError(stderr, 1, err)
 		}
