@@ -63,9 +63,9 @@ func TestBlockExecutesVerifiedSnapshotAndAllowsWithoutControl(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{"snapshot", nil, []string{"GET /control/e2e/identity", "POST /control/e2e/reset"}},
+		{"snapshot", nil, []string{"GET /control/e2e/identity", "POST /control/e2e/actions/reset"}},
 		{"without control", []string{"--no-reset"}, nil},
-		{"cleanup only", []string{"--no-reset", "--clear-time"}, []string{"GET /control/e2e/identity", "POST /control/time/clear"}},
+		{"cleanup only", []string{"--no-reset", "--clear-time"}, []string{"GET /control/e2e/identity", "POST /control/e2e/actions/time/clear"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -75,10 +75,13 @@ func TestBlockExecutesVerifiedSnapshotAndAllowsWithoutControl(t *testing.T) {
 			var requests []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests = append(requests, r.Method+" "+r.URL.Path)
+				if r.Method == http.MethodPost && r.Header.Get(controlBindingHeader) != fakeControlBinding {
+					t.Error("POST did not carry the verified instance binding")
+				}
 				switch r.URL.Path {
 				case "/control/e2e/identity":
 					_, _ = w.Write([]byte(fakeControlIdentity))
-				case "/control/e2e/reset":
+				case "/control/e2e/actions/reset":
 					if err := os.WriteFile(path, []byte(`{"action":"select_chat","chat":"@other"}`), 0600); err != nil {
 						t.Error(err)
 					}
@@ -93,5 +96,25 @@ func TestBlockExecutesVerifiedSnapshotAndAllowsWithoutControl(t *testing.T) {
 				t.Fatalf("control requests=%v, want %v", requests, tt.want)
 			}
 		})
+	}
+}
+
+func TestBlockRejectsLegacyIdentityWithoutBinding(t *testing.T) {
+	cfg := localConfig(t)
+	t.Setenv("CHAT", "@fake")
+	path := localScenario(t, "block.jsonl", sleepScenario)
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		_, _ = w.Write([]byte(`{"user_id":42,"bot_id":900}`))
+	}))
+	defer server.Close()
+	t.Setenv("CONTROL_URL", server.URL)
+	err := runBlockCommand(cfg, &localAuthorized{}, []string{"--clear-time", path})
+	if err == nil || !strings.Contains(err.Error(), "missing its instance binding") {
+		t.Fatalf("older server error = %v, want missing binding", err)
+	}
+	if !slices.Equal(requests, []string{"GET /control/e2e/identity"}) {
+		t.Fatalf("control requests = %v, want identity GET only", requests)
 	}
 }

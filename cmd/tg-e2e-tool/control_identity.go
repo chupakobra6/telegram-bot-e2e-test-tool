@@ -38,8 +38,22 @@ var controlHTTPClient = &http.Client{
 }
 
 type controlIdentity struct {
-	UserID int64 `json:"user_id"`
-	BotID  int64 `json:"bot_id"`
+	UserID  int64  `json:"user_id"`
+	BotID   int64  `json:"bot_id"`
+	Binding string `json:"binding"`
+}
+
+const controlActionPrefix = "/control/e2e/actions"
+const controlBindingHeader = "X-Shelfy-Control-Binding"
+
+type boundControl struct {
+	baseURL string
+	binding string
+}
+
+type verifiedControlRun struct {
+	control boundControl
+	sources []scenarioSource
 }
 
 func readControlIdentity(ctx context.Context, baseURL string) (controlIdentity, error) {
@@ -64,16 +78,19 @@ func readControlIdentity(ctx context.Context, baseURL string) (controlIdentity, 
 	if identity.UserID <= 0 || identity.BotID <= 0 {
 		return controlIdentity{}, fmt.Errorf("control identity requires positive user_id and bot_id")
 	}
+	if strings.TrimSpace(identity.Binding) == "" {
+		return controlIdentity{}, fmt.Errorf("control identity is missing its instance binding")
+	}
 	return identity, nil
 }
 
-func bindControlScenarios(ctx context.Context, session controlSession, controlURL, targetChat string, sources []scenarioSource) ([]scenarioSource, error) {
+func bindControlScenarios(ctx context.Context, session controlSession, controlURL, targetChat string, sources []scenarioSource) (verifiedControlRun, error) {
 	identity, err := readControlIdentity(ctx, controlURL)
 	if err != nil {
-		return nil, err
+		return verifiedControlRun{}, err
 	}
 	if session.SelfID() != identity.UserID {
-		return nil, fmt.Errorf("MTProto user does not match the Shelfy control user")
+		return verifiedControlRun{}, fmt.Errorf("MTProto user does not match the Shelfy control user")
 	}
 	checkChat := func(chat string) error {
 		botID, err := session.ResolveUserID(ctx, chat)
@@ -86,7 +103,7 @@ func bindControlScenarios(ctx context.Context, session controlSession, controlUR
 		return nil
 	}
 	if err := checkChat(targetChat); err != nil {
-		return nil, err
+		return verifiedControlRun{}, err
 	}
 
 	bound := make([]scenarioSource, 0, len(sources))
@@ -110,9 +127,15 @@ func bindControlScenarios(ctx context.Context, session controlSession, controlUR
 			return nil
 		})
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", source.ScenarioPath, err)
+			return verifiedControlRun{}, fmt.Errorf("%s: %w", source.ScenarioPath, err)
 		}
 		bound = append(bound, commandScenarioSource(source.ScenarioPath, source.Prefix, commands))
 	}
-	return bound, nil
+	if err := ctx.Err(); err != nil {
+		return verifiedControlRun{}, err
+	}
+	return verifiedControlRun{
+		control: boundControl{baseURL: strings.TrimRight(strings.TrimSpace(controlURL), "/"), binding: identity.Binding},
+		sources: bound,
+	}, nil
 }

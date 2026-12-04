@@ -49,7 +49,8 @@ func (s *testControlSession) ResolveUserID(_ context.Context, chat string) (int6
 	return s.users[chat], nil
 }
 
-const fakeControlIdentity = `{"user_id":42,"bot_id":900}`
+const fakeControlBinding = "bound-test-instance"
+const fakeControlIdentity = `{"user_id":42,"bot_id":900,"binding":"` + fakeControlBinding + `"}`
 
 func (c *localAuthorized) RunAuthorized(ctx context.Context, fn func(context.Context, *mtproto.Session) error) error {
 	c.calls++
@@ -147,7 +148,7 @@ func TestBlockOwnershipIncludesResetExecutionAndCleanup(t *testing.T) {
 	if client.calls != 1 {
 		t.Fatalf("authorization calls = %d, want 1", client.calls)
 	}
-	if strings.Join(requests, ",") != "/control/e2e/identity,/control/e2e/reset,/control/time/clear" {
+	if strings.Join(requests, ",") != "/control/e2e/identity,/control/e2e/actions/reset,/control/e2e/actions/time/clear" {
 		t.Fatal(requests)
 	}
 	manifest, rows := readResult(t, cfg)
@@ -187,7 +188,7 @@ func TestBlockAuthorizationFailureLeavesControlUntouched(t *testing.T) {
 }
 
 func TestBlockReportsResetAndCleanupErrorsAndInvalidatesOldRun(t *testing.T) {
-	for _, failPath := range []string{"/control/e2e/reset", "/control/time/clear"} {
+	for _, failPath := range []string{"/control/e2e/actions/reset", "/control/e2e/actions/time/clear"} {
 		t.Run(failPath, func(t *testing.T) {
 			cfg := localConfig(t)
 			t.Setenv("CHAT", "@fake")
@@ -214,7 +215,7 @@ func TestBlockReportsResetAndCleanupErrorsAndInvalidatesOldRun(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), failPath) {
 				t.Fatalf("expected %s: %v", failPath, err)
 			}
-			if !slices.Equal(requests, []string{"/control/e2e/identity", "/control/e2e/reset", "/control/time/clear"}) {
+			if !slices.Equal(requests, []string{"/control/e2e/identity", "/control/e2e/actions/reset", "/control/e2e/actions/time/clear"}) {
 				t.Fatalf("control requests = %v, want identity then reset and cleanup at the CLI override", requests)
 			}
 			manifest, rows := readResult(t, cfg)
@@ -222,7 +223,7 @@ func TestBlockReportsResetAndCleanupErrorsAndInvalidatesOldRun(t *testing.T) {
 				t.Fatalf("stale/green result: %+v", manifest)
 			}
 			want := "passed"
-			if failPath == "/control/e2e/reset" {
+			if failPath == "/control/e2e/actions/reset" {
 				want = "not_run"
 			}
 			if rows[0].Status != want {
@@ -513,7 +514,12 @@ func TestSuiteRunsWithLocalControlAndExistingFixtures(t *testing.T) {
 					_, _ = w.Write([]byte(fakeControlIdentity))
 					return
 				}
-				if failDue && r.URL.Path == "/control/jobs/run-due" {
+				if r.Header.Get(controlBindingHeader) != fakeControlBinding {
+					t.Error("suite POST did not carry the verified instance binding")
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
+				if failDue && r.URL.Path == "/control/e2e/actions/jobs/run-due" {
 					w.WriteHeader(http.StatusServiceUnavailable)
 				}
 			}))
@@ -524,14 +530,14 @@ func TestSuiteRunsWithLocalControlAndExistingFixtures(t *testing.T) {
 			if client.calls != 1 || (err != nil) != failDue {
 				t.Fatalf("run error=%v authorization calls=%d", err, client.calls)
 			}
-			want := []string{"GET /control/e2e/identity", "POST /control/time/clear", "POST /control/e2e/reset",
-				"POST /control/e2e/reset", "POST /control/time/set", "POST /control/jobs/run-due"}
+			want := []string{"GET /control/e2e/identity", "POST /control/e2e/actions/time/clear", "POST /control/e2e/actions/reset",
+				"POST /control/e2e/actions/reset", "POST /control/e2e/actions/time/set", "POST /control/e2e/actions/jobs/run-due"}
 			if !failDue {
-				want = append(want, "POST /control/digests/reconcile")
+				want = append(want, "POST /control/e2e/actions/digests/reconcile")
 			}
-			want = append(want, "POST /control/time/clear")
+			want = append(want, "POST /control/e2e/actions/time/clear")
 			if !failDue {
-				want = append(want, "POST /control/e2e/reset", "POST /control/e2e/reset")
+				want = append(want, "POST /control/e2e/actions/reset", "POST /control/e2e/actions/reset")
 			}
 			if !slices.Equal(requests, want) {
 				t.Fatalf("control requests = %v, want %v", requests, want)

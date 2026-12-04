@@ -96,7 +96,7 @@ func runScenarioCommand(cfg config.Config, client authorizedClient, scenarioPath
 func runBlockCommand(cfg config.Config, client controlClient, args []string) error {
 	fs := flag.NewFlagSet("run-block", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	noReset := fs.Bool("no-reset", false, "skip /control/e2e/reset before the block")
+	noReset := fs.Bool("no-reset", false, "skip the Shelfy reset before the block")
 	clearTime := fs.Bool("clear-time", false, "clear dev time after the block exits")
 	controlURL := fs.String("control-url", defaultControlURL(), "dev control base URL")
 	runPrefix := fs.String("run-prefix", defaultRunPrefix(), "prefix used when rendering .jsonl.tmpl scenarios")
@@ -116,19 +116,21 @@ func runBlockCommand(cfg config.Config, client controlClient, args []string) err
 			return atStage("read", err)
 		}
 		return atStage("authorize", client.RunAuthorized(context.Background(), func(ctx context.Context, session *mtproto.Session) (runErr error) {
+			var control boundControl
 			if !*noReset || *clearTime {
-				sources, err = bindControlScenarios(ctx, client.controlIdentity(session), *controlURL, targetChat, sources)
+				verified, err := bindControlScenarios(ctx, client.controlIdentity(session), *controlURL, targetChat, sources)
 				if err != nil {
 					return atStage("prepare", err)
 				}
+				control, sources = verified.control, verified.sources
 			}
 			if *clearTime {
 				defer func() {
-					runErr = errors.Join(runErr, atStage("cleanup", postControl(*controlURL, "/control/time/clear")))
+					runErr = errors.Join(runErr, atStage("cleanup", control.post("/time/clear")))
 				}()
 			}
 			if !*noReset {
-				if err := postControl(*controlURL, "/control/e2e/reset"); err != nil {
+				if err := control.post("/reset"); err != nil {
 					return atStage("prepare", err)
 				}
 			}
@@ -215,29 +217,29 @@ func runSuiteCommand(cfg config.Config, client controlClient, repoRoot string) e
 			if err != nil {
 				return atStage("prepare", err)
 			}
-			byPath := make(map[string]scenarioSource, len(bound))
-			for _, source := range bound {
+			byPath := make(map[string]scenarioSource, len(bound.sources))
+			for _, source := range bound.sources {
 				byPath[source.ScenarioPath] = source
 			}
-			if err := postControl(controlURL, "/control/time/clear"); err != nil {
+			if err := bound.control.post("/time/clear"); err != nil {
 				return atStage("prepare", err)
 			}
-			if err := postControl(controlURL, "/control/e2e/reset"); err != nil {
+			if err := bound.control.post("/reset"); err != nil {
 				return atStage("prepare", err)
 			}
 			if err := runSuitePhase(ctx, session, result, "core", defaultSuite.scenarioPaths(repoRoot), byPath); err != nil {
 				return err
 			}
-			if err := runTimedDigestSuite(ctx, session, repoRoot, controlURL, result, byPath); err != nil {
+			if err := runTimedDigestSuite(ctx, session, repoRoot, bound.control, result, byPath); err != nil {
 				return err
 			}
-			if err := postControl(controlURL, "/control/e2e/reset"); err != nil {
+			if err := bound.control.post("/reset"); err != nil {
 				return atStage("prepare", err)
 			}
 			if err := runSuitePhase(ctx, session, result, "pagination", defaultSuite.paginationPaths(repoRoot), byPath); err != nil {
 				return err
 			}
-			if err := postControl(controlURL, "/control/e2e/reset"); err != nil {
+			if err := bound.control.post("/reset"); err != nil {
 				return atStage("prepare", err)
 			}
 			return runSuitePhase(ctx, session, result, "ordering", defaultSuite.rapidOrderingPaths(repoRoot), byPath)
@@ -324,15 +326,12 @@ func defaultRunPrefix() string {
 	return fmt.Sprintf("%x", time.Now().UnixNano())[:10]
 }
 
-func postControl(baseURL, path string) error {
-	return postControlJSON(baseURL, path, nil)
+func (c boundControl) post(action string) error {
+	return c.postJSON(action, nil)
 }
 
-func postControlJSON(baseURL, path string, payload any) error {
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if baseURL == "" {
-		return fmt.Errorf("control URL is required")
-	}
+func (c boundControl) postJSON(action string, payload any) error {
+	path := controlActionPrefix + action
 	var bodyReader *bytes.Reader
 	if payload == nil {
 		bodyReader = bytes.NewReader(nil)
@@ -343,11 +342,12 @@ func postControlJSON(baseURL, path string, payload any) error {
 		}
 		bodyReader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequest(http.MethodPost, baseURL+path, bodyReader)
+	req, err := http.NewRequest(http.MethodPost, c.baseURL+path, bodyReader)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(controlBindingHeader, c.binding)
 	resp, err := controlHTTPClient.Do(req)
 	if err != nil {
 		return err
@@ -359,8 +359,8 @@ func postControlJSON(baseURL, path string, payload any) error {
 	return nil
 }
 
-func runTimedDigestSuite(ctx context.Context, session *mtproto.Session, repoRoot, controlURL string, result *runResult, byPath map[string]scenarioSource) (runErr error) {
-	if err := postControl(controlURL, "/control/e2e/reset"); err != nil {
+func runTimedDigestSuite(ctx context.Context, session *mtproto.Session, repoRoot string, control boundControl, result *runResult, byPath map[string]scenarioSource) (runErr error) {
+	if err := control.post("/reset"); err != nil {
 		return atStage("prepare", err)
 	}
 	if err := runSuitePhase(ctx, session, result, "timed-digest-setup", defaultSuite.timedSetupPaths(repoRoot), byPath); err != nil {
@@ -372,12 +372,12 @@ func runTimedDigestSuite(ctx context.Context, session *mtproto.Session, repoRoot
 	}
 	// Clear time even if set returned an error: the server may have applied it.
 	defer func() {
-		runErr = errors.Join(runErr, atStage("cleanup", postControl(controlURL, "/control/time/clear")))
+		runErr = errors.Join(runErr, atStage("cleanup", control.post("/time/clear")))
 	}()
-	if err := postControlJSON(controlURL, "/control/time/set", map[string]any{"now": digestAt.Format(time.RFC3339)}); err != nil {
+	if err := control.postJSON("/time/set", map[string]any{"now": digestAt.Format(time.RFC3339)}); err != nil {
 		return atStage("prepare", err)
 	}
-	if err := postControlJSON(controlURL, "/control/jobs/run-due", map[string]any{"include_maintenance": true}); err != nil {
+	if err := control.postJSON("/jobs/run-due", map[string]any{"include_maintenance": true}); err != nil {
 		return atStage("prepare", err)
 	}
 	if err := runSuitePhase(ctx, session, result, "timed-digest-observe", defaultSuite.timedObservePaths(repoRoot), byPath); err != nil {
@@ -386,7 +386,7 @@ func runTimedDigestSuite(ctx context.Context, session *mtproto.Session, repoRoot
 	if err := runSuitePhase(ctx, session, result, "timed-digest-close", defaultSuite.timedClosePaths(repoRoot), byPath); err != nil {
 		return err
 	}
-	if err := postControl(controlURL, "/control/digests/reconcile"); err != nil {
+	if err := control.post("/digests/reconcile"); err != nil {
 		return atStage("prepare", err)
 	}
 	return runSuitePhase(ctx, session, result, "timed-digest-cleanup", defaultSuite.timedCleanupPaths(repoRoot), byPath)
