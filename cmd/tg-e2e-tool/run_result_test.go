@@ -118,12 +118,45 @@ func TestBlockOwnershipIncludesResetExecutionAndCleanup(t *testing.T) {
 	if err := runBlockCommand(cfg, client, args); err != nil {
 		t.Fatal(err)
 	}
+	if client.calls != 1 {
+		t.Fatalf("authorization calls = %d, want 1", client.calls)
+	}
 	if strings.Join(requests, ",") != "/control/e2e/reset,/control/time/clear" {
 		t.Fatal(requests)
 	}
 	manifest, rows := readResult(t, cfg)
 	if manifest.Status != "passed" || rows[0].ExecutionStatus != "passed" || rows[0].PropertyStatus != "not_checked" {
 		t.Fatalf("%+v %+v", manifest, rows)
+	}
+}
+
+func TestBlockAuthorizationFailureLeavesControlUntouched(t *testing.T) {
+	cfg := localConfig(t)
+	t.Setenv("CHAT", "@fake")
+	path := localScenario(t, "ok.jsonl", sleepScenario)
+	requests := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		requests <- r.Method + " " + r.URL.Path
+	}))
+	defer server.Close()
+	t.Setenv("CONTROL_URL", server.URL)
+
+	rejection := errors.New("no authorized MTProto session")
+	client := &localAuthorized{err: rejection}
+	if err := runBlockCommand(cfg, client, []string{"--clear-time", path}); !errors.Is(err, rejection) {
+		t.Fatalf("error = %v, want %v", err, rejection)
+	}
+	close(requests)
+	var got []string
+	for request := range requests {
+		got = append(got, request)
+	}
+	if len(got) != 0 || client.calls != 1 {
+		t.Errorf("control requests = %v, authorization calls = %d, want no requests and one authorization", got, client.calls)
+	}
+	manifest, rows := readResult(t, cfg)
+	if manifest.Status != "failed" || len(rows) != 2 || rows[0].ExecutionStatus != "not_run" || rows[1].FailureStage != "authorize" {
+		t.Fatalf("unexpected failure receipt: %+v %+v", manifest, rows)
 	}
 }
 
@@ -138,7 +171,10 @@ func TestBlockReportsResetAndCleanupErrorsAndInvalidatesOldRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			old, _ := readResult(t, cfg)
+			t.Setenv("CONTROL_URL", "http://127.0.0.1:0")
+			var requests []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.URL.Path)
 				if r.URL.Path == failPath {
 					http.Error(w, "failed", 503)
 				}
@@ -147,6 +183,9 @@ func TestBlockReportsResetAndCleanupErrorsAndInvalidatesOldRun(t *testing.T) {
 			err := runBlockCommand(cfg, client, []string{"--control-url", server.URL, "--clear-time", path})
 			if err == nil || !strings.Contains(err.Error(), failPath) {
 				t.Fatalf("expected %s: %v", failPath, err)
+			}
+			if !slices.Equal(requests, []string{"/control/e2e/reset", "/control/time/clear"}) {
+				t.Fatalf("control requests = %v, want reset then cleanup at the CLI override", requests)
 			}
 			manifest, rows := readResult(t, cfg)
 			if manifest.RunID == old.RunID || manifest.Status != "failed" {

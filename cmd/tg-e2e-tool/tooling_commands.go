@@ -106,7 +106,7 @@ func runBlockCommand(cfg config.Config, client authorizedClient, args []string) 
 	if len(fs.Args()) < 1 {
 		return fmt.Errorf("run-block requires at least one scenario path")
 	}
-	return runRecorded(cfg, fs.Args(), func(result *runResult) (runErr error) {
+	return runRecorded(cfg, fs.Args(), func(result *runResult) error {
 		targetChat := strings.TrimSpace(os.Getenv("CHAT"))
 		if targetChat == "" {
 			return atStage("prepare", fmt.Errorf("CHAT is required"))
@@ -115,18 +115,20 @@ func runBlockCommand(cfg config.Config, client authorizedClient, args []string) 
 		if err != nil {
 			return atStage("read", err)
 		}
-		if *clearTime {
-			defer func() {
-				runErr = errors.Join(runErr, atStage("cleanup", postControl(*controlURL, "/control/time/clear")))
-			}()
-		}
-		if !*noReset {
-			if err := postControl(*controlURL, "/control/e2e/reset"); err != nil {
-				return atStage("prepare", err)
+		return atStage("authorize", client.RunAuthorized(context.Background(), func(ctx context.Context, session *mtproto.Session) (runErr error) {
+			if *clearTime {
+				defer func() {
+					runErr = errors.Join(runErr, atStage("cleanup", postControl(*controlURL, "/control/time/clear")))
+				}()
 			}
-		}
-		fmt.Fprintf(os.Stderr, "RUN_PREFIX=%s\n", *runPrefix)
-		return runAuthorizedScenarioSources(client, result, sources)
+			if !*noReset {
+				if err := postControl(*controlURL, "/control/e2e/reset"); err != nil {
+					return atStage("prepare", err)
+				}
+			}
+			fmt.Fprintf(os.Stderr, "RUN_PREFIX=%s\n", *runPrefix)
+			return result.execute(ctx, session, sources)
+		}))
 	})
 }
 
