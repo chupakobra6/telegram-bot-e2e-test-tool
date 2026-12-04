@@ -14,11 +14,20 @@
 
 ## Быстрый запуск
 
+При первой настройке:
+
 ```bash
 cp .env.example .env
 make setup
-make doctor
+```
+
+Заполни `.env` данными приложения Telegram и выделенного тестового аккаунта. Список обязательных
+переменных есть в [настройке окружения](docs/setup.md#1-подготовить-окружение). Для просмотра
+конфигурации до авторизации можно выполнить `make print-config`.
+
+```bash
 make login
+make doctor
 make interactive
 ```
 
@@ -43,8 +52,9 @@ make run-suite CHAT=@your_bot_username
 make help
 make setup
 make test
-make doctor
+make print-config
 make login
+make doctor
 make chats CHAT_GROUPS=1 CHAT_FILTER=TrackMate CHAT_TOPICS=1 CHAT_ADMINS=1
 make interactive
 make run-scenario SCENARIO=examples/suite/03-text-fast-path-complete.jsonl CHAT=@your_bot_username

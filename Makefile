@@ -33,7 +33,7 @@ help:
 	@printf "Available commands:\\n"
 	@printf "  make setup          # go mod tidy\\n"
 	@printf "  make test           # go test ./...\\n"
-	@printf "  make doctor         # show config and check session authorization with Telegram\\n"
+	@printf "  make doctor         # check Telegram authorization; fails when unconfirmed\\n"
 	@printf "  make print-config   # show a compact config summary offline\\n"
 	@printf "  make login          # create an MTProto session\\n"
 	@printf "  make chats          # list visible chats/groups and optional forum topics/admins (CHAT_FILTER=..., CHAT_TOPICS=1)\\n"

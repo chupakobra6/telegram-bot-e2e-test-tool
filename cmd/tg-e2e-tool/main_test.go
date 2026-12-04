@@ -186,7 +186,7 @@ func TestParseRateSweepArgsPrepareScenario(t *testing.T) {
 	}
 }
 
-func TestPrintDoctorIncludesAuthorizedLiveStatus(t *testing.T) {
+func TestDoctorReturnsSuccessOnlyForAuthorizedSession(t *testing.T) {
 	cfg := config.Config{
 		AppID:               123,
 		AppHash:             "0123456789abcdef0123456789abcdef",
@@ -202,17 +202,44 @@ func TestPrintDoctorIncludesAuthorizedLiveStatus(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	var out bytes.Buffer
-	printDoctor(cfg, &out, func(ctx context.Context) (mtproto.AuthStatus, error) {
-		return mtproto.AuthStatus{Authorized: true}, nil
-	})
-
-	body := out.String()
-	if !strings.Contains(body, "auth_status=authorized\n") {
-		t.Fatalf("doctor output missing authorized status:\n%s", body)
-	}
-	if !strings.Contains(body, "auth_status_detail=Telegram accepted the current session\n") {
-		t.Fatalf("doctor output missing authorized detail:\n%s", body)
+	withoutCredentials := cfg
+	withoutCredentials.AppHash = ""
+	withoutSession := cfg
+	withoutSession.SessionPath = filepath.Join(t.TempDir(), "missing.json")
+	for _, test := range []struct {
+		name       string
+		cfg        config.Config
+		authorized bool
+		checkErr   error
+		wantCall   bool
+		wantStatus string
+		wantDetail string
+		wantExit   int
+	}{
+		{"authorized", cfg, true, nil, true, "authorized", "Telegram accepted the current session", 0},
+		{"missing credentials", withoutCredentials, false, nil, false, "skipped", "set TG_E2E_APP_ID", 1},
+		{"missing session", withoutSession, false, nil, false, "reauth_required", "session file is missing", 1},
+		{"rejected", cfg, false, nil, true, "reauth_required", "Telegram requires re-login", 1},
+		{"checker error", cfg, false, os.ErrPermission, true, "check_failed", "permission denied", 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var out bytes.Buffer
+			called := false
+			code := runDoctor(test.cfg, &out, func(context.Context) (mtproto.AuthStatus, error) {
+				called = true
+				return mtproto.AuthStatus{Authorized: test.authorized}, test.checkErr
+			})
+			if code != test.wantExit || called != test.wantCall {
+				t.Fatalf("exit = %d, checker called = %t; want %d, %t", code, called, test.wantExit, test.wantCall)
+			}
+			body := out.String()
+			if !strings.Contains(body, "auth_status="+test.wantStatus+"\n") || !strings.Contains(body, test.wantDetail) {
+				t.Fatalf("doctor output missing %s and %q:\n%s", test.wantStatus, test.wantDetail, body)
+			}
+			if !strings.Contains(body, "no_proxy_set=") {
+				t.Fatalf("doctor output missing remaining diagnostics:\n%s", body)
+			}
+		})
 	}
 }
 

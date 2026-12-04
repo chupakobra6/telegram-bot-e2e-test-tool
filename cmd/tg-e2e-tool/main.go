@@ -100,10 +100,9 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 		)
 		return 0
 	case "doctor":
-		printDoctor(cfg, stdout, func(ctx context.Context) (mtproto.AuthStatus, error) {
+		return runDoctor(cfg, stdout, func(ctx context.Context) (mtproto.AuthStatus, error) {
 			return client.AuthStatus(ctx)
 		})
-		return 0
 	case "chats":
 		err = runChatsCommand(cfg, client, args[1:], stdout)
 		if err != nil {
@@ -187,7 +186,7 @@ func printError(stderr io.Writer, code int, err error) int {
 
 type authStatusChecker func(context.Context) (mtproto.AuthStatus, error)
 
-func printDoctor(cfg config.Config, out io.Writer, check authStatusChecker) {
+func runDoctor(cfg config.Config, out io.Writer, check authStatusChecker) int {
 	sessionExists := fileExists(cfg.SessionPath)
 	fmt.Fprintf(out, "app_id_set=%t\n", cfg.AppID != 0)
 	fmt.Fprintf(out, "app_hash_set=%t\n", strings.TrimSpace(cfg.AppHash) != "")
@@ -212,6 +211,10 @@ func printDoctor(cfg config.Config, out io.Writer, check authStatusChecker) {
 	fmt.Fprintf(out, "https_proxy_set=%t\n", envSet("HTTPS_PROXY"))
 	fmt.Fprintf(out, "all_proxy_set=%t\n", envSet("ALL_PROXY"))
 	fmt.Fprintf(out, "no_proxy_set=%t\n", envSet("NO_PROXY"))
+	if authStatus != "authorized" {
+		return 1
+	}
+	return 0
 }
 
 func doctorAuthStatus(cfg config.Config, sessionExists bool, check authStatusChecker) (string, string) {
