@@ -27,11 +27,12 @@ endif
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup fmt test fixtures login chats interactive run-scenario run-block run-suite run-text-matrix rate-sweep print-config doctor clean
+.PHONY: help setup fmt check test fixtures login chats interactive run-scenario run-block run-suite run-text-matrix rate-sweep print-config doctor clean
 
 help:
 	@printf "Available commands:\\n"
 	@printf "  make setup          # go mod tidy\\n"
+	@printf "  make check          # local package tests and go vet; no Telegram login\\n"
 	@printf "  make test           # go test ./...\\n"
 	@printf "  make doctor         # check Telegram authorization; fails when unconfirmed\\n"
 	@printf "  make print-config   # show a compact config summary offline\\n"
@@ -51,6 +52,9 @@ setup:
 
 fmt:
 	gofmt -w ./cmd ./internal
+
+check: test
+	go vet ./...
 
 test:
 	go test ./...

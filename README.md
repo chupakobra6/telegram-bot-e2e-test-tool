@@ -48,9 +48,12 @@ make run-suite CHAT=@your_bot_username
 
 ## Основные команды
 
+Для локальной проверки без подключения к Telegram запусти из корня проекта `make check`: Go соберёт и протестирует пакеты, затем выполнит `go vet`.
+
 ```bash
 make help
 make setup
+make check
 make test
 make print-config
 make login
