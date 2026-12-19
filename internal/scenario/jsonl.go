@@ -48,8 +48,8 @@ func ReadReaderWithOptions(baseDir string, r io.Reader, opts ReadOptions, fn fun
 	hasCommand := false
 	err := protocol.ReadCommands(r, func(cmd protocol.Command) error {
 		hasCommand = true
-		if cmd.Chat == DefaultChatPlaceholder {
-			if opts.TargetChat == "" {
+		if strings.TrimSpace(cmd.Chat) == DefaultChatPlaceholder {
+			if strings.TrimSpace(opts.TargetChat) == "" {
 				return fmt.Errorf("scenario uses %s; provide CHAT=@your_bot_username for this run", DefaultChatPlaceholder)
 			}
 			cmd.Chat = opts.TargetChat
@@ -84,12 +84,4 @@ func resolveMediaPath(baseDir string, opts ReadOptions, path string) string {
 	default:
 		return path
 	}
-}
-
-func UsesChatPlaceholder(path string) (bool, error) {
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return false, fmt.Errorf("read scenario file: %w", err)
-	}
-	return bytes.Contains(body, []byte(DefaultChatPlaceholder)), nil
 }

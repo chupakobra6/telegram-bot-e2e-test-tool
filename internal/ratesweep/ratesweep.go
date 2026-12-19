@@ -350,15 +350,8 @@ func buildCandidates(minAction time.Duration, maxAction time.Duration, resolutio
 
 func validateScenarioInputs(paths []string, targetChat string) error {
 	for _, path := range paths {
-		if _, err := os.Stat(path); err != nil {
-			return fmt.Errorf("missing scenario: %s: %w", path, err)
-		}
-		usesPlaceholder, err := scenario.UsesChatPlaceholder(path)
-		if err != nil {
+		if err := scenario.ReadWithOptions(path, scenario.ReadOptions{TargetChat: targetChat}, func(protocol.Command) error { return nil }); err != nil {
 			return err
-		}
-		if usesPlaceholder && strings.TrimSpace(targetChat) == "" {
-			return fmt.Errorf("scenario %s uses %s; set CHAT=@your_bot_username or pass --chat", path, scenario.DefaultChatPlaceholder)
 		}
 	}
 	return nil

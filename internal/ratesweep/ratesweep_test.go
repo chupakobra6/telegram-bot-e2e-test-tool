@@ -33,6 +33,26 @@ func TestValidateScenarioInputsRequiresTargetChatForPlaceholder(t *testing.T) {
 	}
 }
 
+func TestValidateScenarioInputsUsesDecodedChatOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scenario.jsonl")
+	for _, tc := range []struct {
+		body      string
+		wantError bool
+	}{
+		{`# @your_bot_username
+{"action":"send_text","chat":"@actual","text":"@your_bot_username"}`, false},
+		{`{"action":"select_chat","chat":"\u0040your_bot_username"}`, true},
+		{`{"action":"select_chat","chat":" @your_bot_username "}`, true},
+	} {
+		if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := validateScenarioInputs([]string{path}, ""); (err != nil) != tc.wantError {
+			t.Errorf("input %q: error = %v, wantError = %v", tc.body, err, tc.wantError)
+		}
+	}
+}
+
 func TestWriteSummary(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "summary.tsv")

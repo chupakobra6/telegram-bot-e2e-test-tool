@@ -137,23 +137,6 @@ func TestReadWithOptionsResolvesFixturePlaceholdersInPhotoGroup(t *testing.T) {
 	}
 }
 
-func TestUsesChatPlaceholder(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "scenario.jsonl")
-	body := []byte("{\"id\":\"select\",\"action\":\"select_chat\",\"chat\":\"@your_bot_username\"}\n")
-	if err := os.WriteFile(path, body, 0o644); err != nil {
-		t.Fatalf("write scenario: %v", err)
-	}
-
-	uses, err := UsesChatPlaceholder(path)
-	if err != nil {
-		t.Fatalf("UsesChatPlaceholder() error = %v", err)
-	}
-	if !uses {
-		t.Fatal("expected placeholder to be detected")
-	}
-}
-
 func TestRenderedScenarioRejectsNoCommands(t *testing.T) {
 	err := ReadBytesWithOptions("empty.jsonl.tmpl", []byte("# prepared but no commands\n"), ReadOptions{}, func(protocol.Command) error {
 		t.Fatal("an empty source unexpectedly ran a command")
